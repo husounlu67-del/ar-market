@@ -1,7 +1,7 @@
 """
 AR MARKET - PAZAR ALARM SISTEMI (Termux / Telefon)
 =====================================================
-Versiyon : 20261119073453
+Versiyon : 20261209222624
 Calistir : python ar_alarm.py
 Durdur   : Ctrl+C
 
@@ -16,7 +16,7 @@ from datetime import datetime
 # =============================================
 #  AYARLAR
 # =============================================
-VERSION          = "20261119073453"
+VERSION          = "20261209222624"
 GITHUB_RAW_URL   = "https://raw.githubusercontent.com/husounlu67-del/ar-market/main/ar_alarm.py"
 SCRIPT_PATH      = os.path.abspath(__file__)
 PCAP_PATH        = "/data/local/tmp/ar_alarm_scan.pcap"
@@ -1032,7 +1032,8 @@ ALARM_LIST = [
     {"name": "Bloody Bow Reb+21", "max_price": 5000000000, "item_ids": ["0b38080a"]},
     {"name": "Master Warrior Earring Old", "max_price": 1000000, "item_ids": ["956ed117"]},
     {"name": "Master Warrior Earring +0", "max_price": 1000000, "item_ids": []},
-    {"name": "Master Warrior Earring +1", "max_price": 250000000, "item_ids": ["1b068212"]},
+    {"name": "Master Warrior Earring +1", "max_price": 50000000, "item_ids": ["1b068212"]},
+    {"name": "Master Warrior Earring +2", "max_price": 220000000, "item_ids": ["1c068212"]},
     {"name": "Master Warrior Earring +3", "max_price": 1000000000, "item_ids": ["1d068212"]},
     {"name": "Master Rogue Earring Old", "max_price": 40000000, "item_ids": ["7e72d117"]},
     {"name": "Master Rogue Earring +0", "max_price": 220000000, "item_ids": ["f8098212"]},
