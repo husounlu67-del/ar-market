@@ -1,7 +1,7 @@
 """
 AR MARKET - PAZAR ALARM SISTEMI (Termux / Telefon)
 =====================================================
-Versiyon : 20261209222624
+Versiyon : 20261218093455
 Calistir : python ar_alarm.py
 Durdur   : Ctrl+C
 
@@ -16,7 +16,7 @@ from datetime import datetime
 # =============================================
 #  AYARLAR
 # =============================================
-VERSION          = "20261209222624"
+VERSION          = "20261218093455"
 GITHUB_RAW_URL   = "https://raw.githubusercontent.com/husounlu67-del/ar-market/main/ar_alarm.py"
 SCRIPT_PATH      = os.path.abspath(__file__)
 PCAP_PATH        = "/data/local/tmp/ar_alarm_scan.pcap"
@@ -2871,6 +2871,8 @@ def _tekrar_yukle():
 
 def tekrar_izin(key):
     """Alarm gonderilebilirse (sayi, True), sinir dolduysa (sayi, False) doner."""
+    if sustur_mu(key):
+        return TEKRAR_MAX, False
     d = _tekrar_yukle()
     e = d.get(key) or {"ilk": time.time(), "sayi": 0}
     if e["sayi"] >= TEKRAR_MAX:
@@ -2884,6 +2886,167 @@ def tekrar_izin(key):
         log(f"  Tekrar dosyasi yazilamadi: {ex}")
     return e["sayi"], True
 
+# ── TELEGRAM BUTONLARI (Ilgilenmiyorum / Fiyat gir) ──────────────
+# Alarm mesajinin altinda 2 buton cikar:
+#   "Ilgilenmiyorum" -> o ilan bir daha bildirilmez
+#   "Fiyat gir"      -> bot yeni esigi sorar, yazdigin fiyat canli uygulanir
+# Iki script ayni botu kullandigi icin sadece biri (lider) butonlari dinler,
+# sonuc ortak dosyalara yazilir, ikisi de okur.
+import threading, hashlib
+KONTROL_TAG   = "ar"
+KONTROL_FILE  = os.path.join(os.path.expanduser("~"), "ar_alarm_kontrol.json")
+PENDING_FILE  = os.path.join(os.path.expanduser("~"), "ar_alarm_pending.json")
+LISTENER_LOCK = os.path.join(os.path.expanduser("~"), "ar_alarm_listener.json")
+KONTROL_OMUR  = 3 * 24 * 3600
+_bekle = {}   # chat_id -> {"tag","name","t"}  (fiyat bekleyen sohbetler)
+
+def _jload(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return _json.load(f)
+    except Exception:
+        return default
+
+def _jsave(path, data):
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(data, f)
+        os.replace(tmp, path)
+    except Exception as e:
+        log(f"  Dosya yazilamadi ({os.path.basename(path)}): {e}")
+
+def kontrol_oku():
+    d = _jload(KONTROL_FILE, {})
+    now = time.time()
+    d["mute"] = {k: v for k, v in (d.get("mute") or {}).items() if now - v < KONTROL_OMUR}
+    d["esik"] = d.get("esik") or {}
+    return d
+
+def sustur_mu(key):
+    return key in kontrol_oku()["mute"]
+
+def esikleri_uygula():
+    """Telegram'dan girilen esikleri ALARM_LIST'e uygular (her taramada)."""
+    esik = kontrol_oku()["esik"]
+    for a in ALARM_LIST:
+        if "_orj" not in a:
+            a["_orj"] = a["max_price"]
+        a["max_price"] = esik.get(KONTROL_TAG + "|" + a["name"], a["_orj"])
+
+def tus_hazirla(key, name):
+    h = hashlib.md5(key.encode("utf-8")).hexdigest()[:12]
+    now = time.time()
+    p = {k: v for k, v in _jload(PENDING_FILE, {}).items() if now - v.get("t", 0) < KONTROL_OMUR}
+    p[h] = {"key": key, "name": name, "tag": KONTROL_TAG, "t": now}
+    _jsave(PENDING_FILE, p)
+    return {"inline_keyboard": [[
+        {"text": "🔕 İlgilenmiyorum", "callback_data": "m:" + h},
+        {"text": "✏️ Fiyat gir", "callback_data": "p:" + h},
+    ]]}
+
+def parse_fiyat(s):
+    """80m, 1.5b, 250k, 80.000.000, 80000000 -> int. Anlasilmazsa None."""
+    s = s.strip().lower().replace(" ", "").replace(",", ".")
+    mult = 1
+    if s and s[-1] in "kmb":
+        mult = {"k": 10**3, "m": 10**6, "b": 10**9}[s[-1]]
+        s = s[:-1]
+    if s.count(".") > 1 or (s.count(".") == 1 and len(s.split(".")[1]) == 3 and mult == 1):
+        s = s.replace(".", "")
+    try:
+        v = int(round(float(s) * mult))
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+def _tg(method, payload, timeout=10):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{method}"
+    req = urllib.request.Request(url, data=_json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl._create_unverified_context()) as r:
+        return _json.loads(r.read().decode("utf-8"))
+
+def _tg_isle(u):
+    cq = u.get("callback_query")
+    if cq:
+        msg  = cq.get("message") or {}
+        chat = str((msg.get("chat") or {}).get("id", ""))
+        if chat not in TELEGRAM_CHAT_IDS:
+            return
+        act, _, h = (cq.get("data") or "").partition(":")
+        p = _jload(PENDING_FILE, {}).get(h)
+        if not p:
+            _tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Bu alarm artik gecerli degil"})
+            return
+        if act == "m":
+            d = kontrol_oku()
+            d["mute"][p["key"]] = time.time()
+            _jsave(KONTROL_FILE, d)
+            _tg("answerCallbackQuery", {"callback_query_id": cq["id"], "text": "Susturuldu"})
+            _tg("editMessageText", {"chat_id": chat, "message_id": msg.get("message_id"),
+                                    "text": (msg.get("text") or "") + "\n\n🔕 SUSTURULDU (bu ilan bir daha gelmez)",
+                                    "reply_markup": {"inline_keyboard": []}})
+            log(f"  [Telegram] Susturuldu: {p['name']}")
+        elif act == "p":
+            _tg("answerCallbackQuery", {"callback_query_id": cq["id"]})
+            _bekle[chat] = {"tag": p["tag"], "name": p["name"], "t": time.time()}
+            simdiki = kontrol_oku()["esik"].get(p["tag"] + "|" + p["name"])
+            ek = f"\nSimdiki esik: {simdiki:,}" if simdiki else ""
+            _tg("sendMessage", {"chat_id": chat,
+                                "text": f"{p['name']} icin yeni esigi yaz (ornek: 80m, 1.5b, 250k){ek}"})
+        return
+    m = u.get("message")
+    if m and m.get("text"):
+        chat = str((m.get("chat") or {}).get("id", ""))
+        b = _bekle.get(chat)
+        if chat not in TELEGRAM_CHAT_IDS or not b or time.time() - b["t"] > 600:
+            return
+        v = parse_fiyat(m["text"])
+        if v is None:
+            _tg("sendMessage", {"chat_id": chat, "text": "Anlayamadim. Ornek: 80m, 1.5b, 250k"})
+            return
+        d = kontrol_oku()
+        d["esik"][b["tag"] + "|" + b["name"]] = v
+        _jsave(KONTROL_FILE, d)
+        _bekle.pop(chat, None)
+        _tg("sendMessage", {"chat_id": chat, "text": f"✅ {b['name']} yeni esik: {v:,} gold (sonraki taramada gecerli)"})
+        log(f"  [Telegram] Yeni esik: {b['name']} -> {v:,}")
+
+def _lider_mi():
+    d = _jload(LISTENER_LOCK, {})
+    now = time.time()
+    if d.get("pid") not in (None, os.getpid()) and now - d.get("t", 0) < 60:
+        return False
+    _jsave(LISTENER_LOCK, {"pid": os.getpid(), "t": now, "off": d.get("off")})
+    return True
+
+def tg_dinle():
+    """Arka plan thread: buton basmalarini ve fiyat yanitlarini isler."""
+    while True:
+        try:
+            if not _lider_mi():
+                time.sleep(20)
+                continue
+            lock = _jload(LISTENER_LOCK, {})
+            p = {"timeout": 25, "allowed_updates": ["callback_query", "message"]}
+            if lock.get("off"):
+                p["offset"] = lock["off"]
+            for u in _tg("getUpdates", p, timeout=35).get("result", []):
+                try:
+                    _tg_isle(u)
+                except Exception as e:
+                    log(f"  Telegram islem hatasi: {e}")
+                lock = _jload(LISTENER_LOCK, {})
+                lock["off"] = u["update_id"] + 1
+                lock["t"] = time.time()
+                _jsave(LISTENER_LOCK, lock)
+        except Exception:
+            time.sleep(5)
+
+def tg_dinle_baslat():
+    threading.Thread(target=tg_dinle, daemon=True).start()
+
 def _alarm_hits(cheapest):
     hits = []
     for alarm in ALARM_LIST:
@@ -2893,6 +3056,7 @@ def _alarm_hits(cheapest):
     return hits
 
 def check_alarms(records, pkts=None, link_type=1, pcap_path=None, stats=None):
+    esikleri_uygula()
     if stats:
         log(f"  Pazar mesaji: {stats['frames_ok']} saglam / {stats['frames_bad']} bozuk"
             f"  (akis parcasi {stats['chunks']}, kayip bosluk {stats['gaps']})")
@@ -2912,11 +3076,12 @@ def check_alarms(records, pkts=None, link_type=1, pcap_path=None, stats=None):
     for alarm, best in _alarm_hits(cheapest):
         if best["price"] <= alarm["max_price"]:
             fired_names.add(alarm["name"])
-            sayi, izin = tekrar_izin(f"{best['seller']}|{best['item_id']}|{best['price']}")
+            ilan_key = f"{best['seller']}|{best['item_id']}|{best['price']}"
+            sayi, izin = tekrar_izin(ilan_key)
             if not izin:
                 log(f"  = {alarm['name']:<35} {best['price']:>14,}  (ayni ilan {sayi} kez bildirildi, gonderilmedi)")
                 continue
-            fire_alarm(alarm["name"], best["seller"], best["price"], alarm["max_price"], best["qty"], sayi)
+            fire_alarm(alarm["name"], best["seller"], best["price"], alarm["max_price"], best["qty"], sayi, ilan_key)
             fired += 1
             save_evidence("alarm_" + "".join(c if c.isalnum() else "_" for c in alarm["name"]), (
                 f"ALARM\nitem   : {alarm['name']}\nid     : {best['item_id']}\n"
@@ -2954,11 +3119,13 @@ def check_alarms(records, pkts=None, link_type=1, pcap_path=None, stats=None):
     else:          log(f"  *** {fired} ALARM ATESLENEDI! ***")
 
 
-def send_telegram(text):
+def send_telegram(text, markup=None):
     for chat_id in TELEGRAM_CHAT_IDS:
         try:
             url     = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-            payload = _json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
+            body_d  = {"chat_id": chat_id, "text": text}
+            if markup: body_d["reply_markup"] = markup
+            payload = _json.dumps(body_d).encode("utf-8")
             req     = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
             ctx     = _ssl._create_unverified_context()
             with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
@@ -2970,7 +3137,7 @@ def send_telegram(text):
         except Exception as e:
             log(f"  Telegram hatasi ({chat_id}): {e}")
 
-def fire_alarm(item_name, seller, price, max_price, qty=1, sayi=1):
+def fire_alarm(item_name, seller, price, max_price, qty=1, sayi=1, key=None):
     log(f"  *** ALARM *** {item_name}  |  {seller}  |  {price:,} gold  |  {qty} adet")
     msg = (
         "AR MARKET ALARMI!\n\n"
@@ -2982,7 +3149,7 @@ def fire_alarm(item_name, seller, price, max_price, qty=1, sayi=1):
         f"Bildirim: {sayi}/{TEKRAR_MAX}\n\n"
         "Hemen pazari ac!"
     )
-    send_telegram(msg)
+    send_telegram(msg, tus_hazirla(key, item_name) if key else None)
 
 def main():
     log("=" * 60)
@@ -3003,6 +3170,7 @@ def main():
     send_telegram(f"AR Market Alarm baslatildi (v{VERSION}). {len(ALARM_LIST)} alarm aktif.")
     log("")
 
+    tg_dinle_baslat()
     scan_no           = 0
     tcpdump_proc      = None
     last_update_check = time.time()
